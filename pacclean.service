@@ -1,0 +1,17 @@
+[Unit]
+Description=Prune the pacman package cache
+Documentation=file:///usr/share/doc/pacclean/README.md
+ConditionPathIsDirectory=/var/cache/pacman/pkg
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/pacclean --keep 2 --max-cache-size 30G --min-free 5%
+Nice=19
+IOSchedulingClass=idle
+
+# Hardening: only the cache directory is writable.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/cache/pacman/pkg
