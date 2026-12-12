@@ -95,11 +95,11 @@ func run(opts options) error {
 		defer unlock()
 	}
 
-	files, err := scanCache(opts.cacheDir)
+	scan, err := scanCache(opts.cacheDir)
 	if err != nil {
 		return err
 	}
-	if len(files) == 0 {
+	if len(scan.files) == 0 && len(scan.orphanSigs) == 0 {
 		log.Print("cache is empty")
 		return nil
 	}
@@ -109,82 +109,27 @@ func run(opts options) error {
 		return err
 	}
 
-	groups := groupByPackage(files)
+	groups := groupByPackage(scan.files)
 
-	var totalBytes int64
-	for _, g := range groups {
-		totalBytes += g.size
+	free, _, err := diskSpace(opts.cacheDir)
+	if err != nil {
+		return err
 	}
+	plan := buildPlan(groups, installed, opts, free)
 
-	deletions := map[string]bool{}
-	for _, g := range groups {
-		inst := installed[g.name]
-		for i, f := range g.files {
-			keep := i < opts.keep
-			if inst != "" && f.version == inst {
-				keep = true // never delete the version that is actually installed
-			}
-			if opts.rmUninstalled && inst == "" {
-				keep = false
-			}
-			if !keep {
-				deletions[f.path] = true
-			}
-		}
-	}
-
-	deletedBytes := sumSizes(groups, deletions)
-
-	// Second pass: honour a hard cache-size cap and/or a free-space floor.
-	// This may delete extra kept versions, but never the newest one or the
-	// currently installed one.
-	if opts.maxCacheSize > 0 || opts.minFreeBytes > 0 {
-		free, _, err := diskSpace(opts.cacheDir)
-		if err != nil {
-			return err
-		}
-		var cands []pkgFile
-		for _, g := range groups {
-			inst := installed[g.name]
-			for i, f := range g.files {
-				if deletions[f.path] || i == 0 {
-					continue
-				}
-				if inst != "" && f.version == inst {
-					continue
-				}
-				cands = append(cands, f)
-			}
-		}
-		// Oldest first: prefer dropping the least recently downloaded copy.
-		sort.Slice(cands, func(i, j int) bool {
-			return cands[i].modTime.Before(cands[j].modTime)
-		})
-
-		current := totalBytes - deletedBytes
-		var extra int64
-		for _, f := range cands {
-			sizeOK := opts.maxCacheSize == 0 || current-extra <= opts.maxCacheSize
-			freeOK := opts.minFreeBytes == 0 || free+extra >= opts.minFreeBytes
-			if sizeOK && freeOK {
-				break
-			}
-			deletions[f.path] = true
-			extra += f.size
-		}
-		deletedBytes += extra
-	}
-
-	if len(deletions) == 0 {
-		log.Printf("nothing to remove (cache %s, %d packages)", humanBytes(totalBytes), len(files))
+	if plan.freed == 0 && len(scan.orphanSigs) == 0 {
+		log.Printf("nothing to remove (cache %s, %d packages)", humanBytes(plan.total), len(scan.files))
 		return nil
 	}
 
 	if opts.dryRun {
-		log.Printf("dry-run: would remove %d package file(s), freeing %s (cache is %s)",
-			countDeletions(groups, deletions), humanBytes(deletedBytes), humanBytes(totalBytes))
+		log.Printf("dry-run: would remove %d package file(s) and %d orphaned signature(s), freeing %s (cache is %s)",
+			countDeletions(groups, plan.deletions), len(scan.orphanSigs), humanBytes(plan.freed), humanBytes(plan.total))
 		if opts.verbose {
-			for _, p := range sortedPaths(deletions) {
+			for _, p := range sortedPaths(plan.deletions) {
+				log.Printf("would remove %s", filepath.Base(p))
+			}
+			for _, p := range scan.orphanSigs {
 				log.Printf("would remove %s", filepath.Base(p))
 			}
 		}
@@ -195,7 +140,7 @@ func run(opts options) error {
 	var removedBytes int64
 	for _, g := range groups {
 		for _, f := range g.files {
-			if !deletions[f.path] {
+			if !plan.deletions[f.path] {
 				continue
 			}
 			if err := os.Remove(f.path); err != nil {
@@ -213,9 +158,21 @@ func run(opts options) error {
 			}
 		}
 	}
+	for _, p := range scan.orphanSigs {
+		if err := os.Remove(p); err != nil {
+			log.Printf("failed to remove %s: %v", p, err)
+			continue
+		}
+		if opts.verbose {
+			log.Printf("removed orphaned signature %s", filepath.Base(p))
+		}
+	}
 
+	if !plan.goalMet {
+		log.Print("warning: cache-size/free-space target not reached; kept the newest and installed versions")
+	}
 	log.Printf("removed %d package file(s), freed %s; cache is now %s",
-		removed, humanBytes(removedBytes), humanBytes(totalBytes-removedBytes))
+		removed, humanBytes(removedBytes), humanBytes(plan.total-removedBytes))
 	return nil
 }
 
@@ -279,18 +236,31 @@ func parseFlags() (options, bool, error) {
 	}, false, nil
 }
 
-func scanCache(dir string) ([]pkgFile, error) {
+type cacheScan struct {
+	files      []pkgFile
+	orphanSigs []string // .sig files whose package file no longer exists
+}
+
+func scanCache(dir string) (cacheScan, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, err
+		return cacheScan{}, err
 	}
-	out := make([]pkgFile, 0, len(entries))
+	var out cacheScan
+	out.files = make([]pkgFile, 0, len(entries))
+	existing := make(map[string]bool, len(entries))
+	var sigs []string
+
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
 		}
 		name := e.Name()
 		if strings.HasSuffix(name, ".sig") {
+			// Only consider signatures of package files, never arbitrary .sig files.
+			if _, ok := parsePkgName(strings.TrimSuffix(name, ".sig")); ok {
+				sigs = append(sigs, filepath.Join(dir, name))
+			}
 			continue
 		}
 		pf, ok := parsePkgName(name)
@@ -304,7 +274,15 @@ func scanCache(dir string) ([]pkgFile, error) {
 		pf.path = filepath.Join(dir, name)
 		pf.size = info.Size()
 		pf.modTime = info.ModTime()
-		out = append(out, pf)
+		existing[name] = true
+		out.files = append(out.files, pf)
+	}
+
+	for _, s := range sigs {
+		pkg := strings.TrimSuffix(filepath.Base(s), ".sig")
+		if !existing[pkg] {
+			out.orphanSigs = append(out.orphanSigs, s)
+		}
 	}
 	return out, nil
 }
@@ -341,6 +319,81 @@ func groupByPackage(files []pkgFile) []pkgGroup {
 	}
 	sort.Slice(groups, func(i, j int) bool { return groups[i].name < groups[j].name })
 	return groups
+}
+
+type cleanupPlan struct {
+	deletions map[string]bool
+	total     int64
+	freed     int64
+	goalMet   bool
+}
+
+// buildPlan decides which files to delete. It is pure so it can be unit
+// tested: groups must already be sorted newest first.
+func buildPlan(groups []pkgGroup, installed map[string]string, opts options, free int64) cleanupPlan {
+	p := cleanupPlan{deletions: make(map[string]bool)}
+	for _, g := range groups {
+		p.total += g.size
+	}
+
+	for _, g := range groups {
+		inst := installed[g.name]
+		for i, f := range g.files {
+			keep := i < opts.keep
+			if inst != "" && f.version == inst {
+				keep = true // never delete the version that is actually installed
+			}
+			if opts.rmUninstalled && inst == "" {
+				keep = false
+			}
+			if !keep {
+				p.deletions[f.path] = true
+			}
+		}
+	}
+	p.freed = sumSizes(groups, p.deletions)
+
+	if opts.maxCacheSize == 0 && opts.minFreeBytes == 0 {
+		p.goalMet = true
+		return p
+	}
+
+	// Second pass: honour a hard cache-size cap and/or a free-space floor.
+	// This may delete extra kept versions, but never the newest one or the
+	// currently installed one.
+	var cands []pkgFile
+	for _, g := range groups {
+		inst := installed[g.name]
+		for i, f := range g.files {
+			if p.deletions[f.path] || i == 0 {
+				continue
+			}
+			if inst != "" && f.version == inst {
+				continue
+			}
+			cands = append(cands, f)
+		}
+	}
+	// Oldest first: prefer dropping the least recently downloaded copy.
+	sort.Slice(cands, func(i, j int) bool {
+		return cands[i].modTime.Before(cands[j].modTime)
+	})
+
+	current := p.total - p.freed
+	var extra int64
+	for _, f := range cands {
+		sizeOK := opts.maxCacheSize == 0 || current-extra <= opts.maxCacheSize
+		freeOK := opts.minFreeBytes == 0 || free+extra >= opts.minFreeBytes
+		if sizeOK && freeOK {
+			break
+		}
+		p.deletions[f.path] = true
+		extra += f.size
+	}
+	p.freed += extra
+	p.goalMet = (opts.maxCacheSize == 0 || current-extra <= opts.maxCacheSize) &&
+		(opts.minFreeBytes == 0 || free+extra >= opts.minFreeBytes)
+	return p
 }
 
 func loadInstalled() (map[string]string, error) {

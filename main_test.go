@@ -1,10 +1,14 @@
 package main
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParsePkgName(t *testing.T) {
@@ -84,6 +88,138 @@ func TestCompareVersions(t *testing.T) {
 	}
 	if sign(compareVersions("1:1.0-1", "2.0-1")) != 1 {
 		t.Error("epoch 1 should beat 2.0")
+	}
+}
+
+func mkFile(name, ver string, size, mtime int64) pkgFile {
+	return pkgFile{
+		path:    filepath.Join("/cache", name+"-"+ver+"-x86_64.pkg.tar.zst"),
+		name:    name,
+		version: ver,
+		size:    size,
+		modTime: time.Unix(mtime, 0),
+	}
+}
+
+func oneGroup(files ...pkgFile) []pkgGroup {
+	g := pkgGroup{name: files[0].name, files: files}
+	for _, f := range files {
+		g.size += f.size
+	}
+	return []pkgGroup{g}
+}
+
+func deletedBases(p cleanupPlan) []string {
+	var out []string
+	for path := range p.deletions {
+		out = append(out, filepath.Base(path))
+	}
+	sort.Strings(out)
+	return out
+}
+
+func TestBuildPlan(t *testing.T) {
+	three := func() []pkgGroup {
+		return oneGroup(
+			mkFile("foo", "3.0-1", 300, 3),
+			mkFile("foo", "2.0-1", 200, 2),
+			mkFile("foo", "1.0-1", 100, 1),
+		)
+	}
+
+	tests := []struct {
+		name    string
+		groups  []pkgGroup
+		inst    map[string]string
+		opts    options
+		free    int64
+		want    []string
+		goalMet bool
+	}{
+		{
+			name:    "keep two newest",
+			groups:  three(),
+			opts:    options{keep: 2},
+			want:    []string{"foo-1.0-1-x86_64.pkg.tar.zst"},
+			goalMet: true,
+		},
+		{
+			name:    "installed old version is preserved",
+			groups:  three(),
+			inst:    map[string]string{"foo": "1.0-1"},
+			opts:    options{keep: 1},
+			want:    []string{"foo-2.0-1-x86_64.pkg.tar.zst"},
+			goalMet: true,
+		},
+		{
+			name:   "remove-uninstalled deletes every version",
+			groups: three(),
+			opts:   options{keep: 2, rmUninstalled: true},
+			want: []string{
+				"foo-1.0-1-x86_64.pkg.tar.zst",
+				"foo-2.0-1-x86_64.pkg.tar.zst",
+				"foo-3.0-1-x86_64.pkg.tar.zst",
+			},
+			goalMet: true,
+		},
+		{
+			name:   "cache-size cap prunes the kept version",
+			groups: three(),
+			opts:   options{keep: 2, maxCacheSize: 300},
+			want: []string{
+				"foo-1.0-1-x86_64.pkg.tar.zst",
+				"foo-2.0-1-x86_64.pkg.tar.zst",
+			},
+			goalMet: true,
+		},
+		{
+			name:   "free-space floor never deletes the newest",
+			groups: three(),
+			opts:   options{keep: 2, minFreeBytes: 1000},
+			want: []string{
+				"foo-1.0-1-x86_64.pkg.tar.zst",
+				"foo-2.0-1-x86_64.pkg.tar.zst",
+			},
+			goalMet: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p := buildPlan(tc.groups, tc.inst, tc.opts, tc.free)
+			got := deletedBases(p)
+			if strings.Join(got, ",") != strings.Join(tc.want, ",") {
+				t.Errorf("deleted %v, want %v", got, tc.want)
+			}
+			if p.goalMet != tc.goalMet {
+				t.Errorf("goalMet=%v, want %v", p.goalMet, tc.goalMet)
+			}
+		})
+	}
+}
+
+func TestScanCacheOrphanSigs(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("foo-1.0-1-x86_64.pkg.tar.zst")
+	write("foo-1.0-1-x86_64.pkg.tar.zst.sig")
+	write("bar-2.0-1-x86_64.pkg.tar.zst.sig")
+	write("notes.txt")
+	write("notes.txt.sig")
+
+	scan, err := scanCache(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scan.files) != 1 {
+		t.Errorf("files=%d, want 1", len(scan.files))
+	}
+	if len(scan.orphanSigs) != 1 || filepath.Base(scan.orphanSigs[0]) != "bar-2.0-1-x86_64.pkg.tar.zst.sig" {
+		t.Errorf("orphan sigs=%v", scan.orphanSigs)
 	}
 }
 

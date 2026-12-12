@@ -1,0 +1,63 @@
+.\" pacclean manual page
+.TH PACCLEAN 8 "2026-12-12" "pacclean 0.1.1" "System Administration"
+.SH NAME
+pacclean \- prune the pacman package cache
+.SH SYNOPSIS
+.B pacclean
+.RI [ OPTIONS ]
+.SH DESCRIPTION
+.B pacclean
+removes old package files from the pacman cache
+.RI ( /var/cache/pacman/pkg ).
+It keeps the newest N versions of each package, never removes the version that
+is currently installed, and can prune further when the cache exceeds a size
+limit or the filesystem is low on free space.
+.PP
+The tool is intended to be run from a systemd timer, but it can also be
+invoked manually.
+.SH OPTIONS
+.TP
+.BR \-\-cache\-dir " " \fIDIR\fR
+Cache directory to scan. Default: \fI/var/cache/pacman/pkg\fR.
+.TP
+.BR \-\-keep " " \fIN\fR
+Keep the \fIN\fR newest versions of every package. Default: 2.
+The currently installed version is always kept.
+.TP
+.BR \-\-max\-cache\-size " " \fISIZE\fR
+Prune extra versions when the cache is larger than \fISIZE\fR.
+Sizes accept K/M/G/T suffixes, optionally with iB/B (for example
+.IR 20G " or " 1GiB ).
+Default: 0 (disabled).
+.TP
+.BR \-\-min\-free " " \fISIZE\fR|\fIPERCENT\fR
+Prune extra versions when free space drops below this value (for example
+.IR 5G " or " 10% ).
+Default: disabled.
+.TP
+.B \-\-remove\-uninstalled
+Remove every cached version of packages that are not installed.
+.TP
+.B \-\-dry\-run
+Report what would be removed without deleting anything.
+.TP
+.B \-\-verbose
+Log every removed file.
+.TP
+.B \-\-version
+Print the version and exit.
+.SH EXIT STATUS
+0 on success. Non-zero if the cache cannot be read or the package database
+cannot be queried.
+.SH FILES
+.TP
+.I /var/cache/pacman/pkg
+Default cache directory.
+.TP
+.I /var/cache/pacman/pkg/.pacclean.lock
+Lock file preventing overlapping runs.
+.SH SEE ALSO
+.BR pacman (8),
+.BR paccache (8)
+.SH AUTHOR
+Jackson Wong <wjxa20152015@gmail.com>

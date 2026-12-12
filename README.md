@@ -9,9 +9,11 @@ It is a policy-based replacement for `paccache -r`:
 - **never** deletes the version that is currently installed
 - can prune further when the cache grows past a cap (`--max-cache-size`) or the
   filesystem gets low on free space (`--min-free`)
-- removes the matching `.sig` files
+- removes matching `.sig` files, including signatures whose package is gone
 - uses a lock file so overlapping runs are safe
 - compares versions with the same algorithm as `libalpm` (`vercmp`)
+- ships a hardened oneshot service (`systemd-analyze security`: 3.1 OK) and a
+  man page
 
 ## Recommended frequency: daily
 

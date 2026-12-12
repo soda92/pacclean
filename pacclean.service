@@ -1,6 +1,6 @@
 [Unit]
 Description=Prune the pacman package cache
-Documentation=file:///usr/share/doc/pacclean/README.md
+Documentation=man:pacclean(8)
 ConditionPathIsDirectory=/var/cache/pacman/pkg
 
 [Service]
@@ -8,10 +8,28 @@ Type=oneshot
 ExecStart=/usr/bin/pacclean --keep 2 --max-cache-size 30G --min-free 5%
 Nice=19
 IOSchedulingClass=idle
+UMask=0077
 
-# Hardening: only the cache directory is writable.
+# Hardening: the service only needs to read the pacman database and write the
+# cache directory. No capabilities, no devices, no network.
 NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateDevices=yes
 PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
 ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
 ProtectSystem=strict
 ReadWritePaths=/var/cache/pacman/pkg
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
