@@ -1,6 +1,6 @@
 # Maintainer: Jackson Wong <wjxa20152015@gmail.com>
 pkgname=pacclean
-pkgver=0.1.1
+pkgver=0.1.2
 pkgrel=1
 pkgdesc='Policy-based cleanup of the pacman package cache'
 arch=('x86_64' 'aarch64')

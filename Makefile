@@ -1,5 +1,5 @@
 PKGNAME  := pacclean
-PKGVER   := 0.1.1
+PKGVER   := 0.1.2
 TARBALL  := $(PKGNAME)-$(PKGVER).tar.gz
 SOURCES  := main.go go.mod LICENSE README.md $(PKGNAME).8 $(PKGNAME).service $(PKGNAME).timer
 

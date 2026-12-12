@@ -10,6 +10,7 @@ It is a policy-based replacement for `paccache -r`:
 - can prune further when the cache grows past a cap (`--max-cache-size`) or the
   filesystem gets low on free space (`--min-free`)
 - removes matching `.sig` files, including signatures whose package is gone
+- skips entirely while pacman is running a transaction (`/var/lib/pacman/db.lck`)
 - uses a lock file so overlapping runs are safe
 - compares versions with the same algorithm as `libalpm` (`vercmp`)
 - ships a hardened oneshot service (`systemd-analyze security`: 3.1 OK) and a
@@ -64,6 +65,7 @@ pacclean --remove-uninstalled   # drop every cached version of uninstalled pkgs
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--cache-dir` | `/var/cache/pacman/pkg` | cache to scan |
+| `--pacman-db` | `/var/lib/pacman` | checked for `db.lck` (skip if busy) |
 | `--keep` | `2` | newest versions kept per package |
 | `--max-cache-size` | `0` (off) | prune extra above this size (`20G`, `1GiB`, …) |
 | `--min-free` | off | prune extra when free space is below `5G` or `10%` |

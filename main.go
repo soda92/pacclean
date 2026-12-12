@@ -46,6 +46,7 @@ type pkgGroup struct {
 
 type options struct {
 	cacheDir      string
+	pacmanDB      string
 	keep          int
 	maxCacheSize  int64 // bytes, 0 disables
 	minFreeBytes  int64 // bytes, 0 disables
@@ -84,6 +85,17 @@ func run(opts options) error {
 	}
 
 	if !opts.dryRun {
+		busy, err := pacmanTransactionRunning(opts.pacmanDB)
+		if err != nil {
+			return fmt.Errorf("pacman db: %w", err)
+		}
+		if busy {
+			log.Print("pacman transaction in progress (db.lck present), skipping")
+			return nil
+		}
+	}
+
+	if !opts.dryRun {
 		unlock, err := acquireLock(opts.cacheDir)
 		if err != nil {
 			if errors.Is(err, errLocked) {
@@ -117,7 +129,7 @@ func run(opts options) error {
 	}
 	plan := buildPlan(groups, installed, opts, free)
 
-	if plan.freed == 0 && len(scan.orphanSigs) == 0 {
+	if len(plan.deletions) == 0 && len(scan.orphanSigs) == 0 {
 		log.Printf("nothing to remove (cache %s, %d packages)", humanBytes(plan.total), len(scan.files))
 		return nil
 	}
@@ -133,6 +145,15 @@ func run(opts options) error {
 				log.Printf("would remove %s", filepath.Base(p))
 			}
 		}
+		return nil
+	}
+
+	// A transaction may have started while we were planning; re-check before
+	// touching the cache so we never race a live pacman run.
+	if busy, err := pacmanTransactionRunning(opts.pacmanDB); err != nil {
+		return fmt.Errorf("pacman db: %w", err)
+	} else if busy {
+		log.Print("pacman transaction started while planning, skipping deletion")
 		return nil
 	}
 
@@ -182,6 +203,7 @@ func parseFlags() (options, bool, error) {
 
 	var (
 		cacheDir = fs.String("cache-dir", "/var/cache/pacman/pkg", "pacman package cache directory")
+		pacmanDB = fs.String("pacman-db", "/var/lib/pacman", "pacman database directory (checked for db.lck)")
 		keep     = fs.Int("keep", 2, "number of newest versions to keep per package")
 		maxSize  = fs.String("max-cache-size", "0", "extra pruning when the cache exceeds this size (e.g. 20G); 0 disables")
 		minFree  = fs.String("min-free", "", "extra pruning when free space drops below this (e.g. 10% or 5G)")
@@ -227,6 +249,7 @@ func parseFlags() (options, bool, error) {
 
 	return options{
 		cacheDir:      *cacheDir,
+		pacmanDB:      *pacmanDB,
 		keep:          *keep,
 		maxCacheSize:  maxBytes,
 		minFreeBytes:  minBytes,
@@ -394,6 +417,20 @@ func buildPlan(groups []pkgGroup, installed map[string]string, opts options, fre
 	p.goalMet = (opts.maxCacheSize == 0 || current-extra <= opts.maxCacheSize) &&
 		(opts.minFreeBytes == 0 || free+extra >= opts.minFreeBytes)
 	return p
+}
+
+// pacmanTransactionRunning reports whether pacman holds its database lock.
+// This is a best-effort guard against pruning the cache during a real
+// transaction; pacman creates and removes db.lck around each transaction.
+func pacmanTransactionRunning(dbDir string) (bool, error) {
+	_, err := os.Stat(filepath.Join(dbDir, "db.lck"))
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return false, err
 }
 
 func loadInstalled() (map[string]string, error) {

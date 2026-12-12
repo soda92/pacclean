@@ -1,5 +1,5 @@
 .\" pacclean manual page
-.TH PACCLEAN 8 "2026-12-12" "pacclean 0.1.1" "System Administration"
+.TH PACCLEAN 8 "2026-12-12" "pacclean 0.1.2" "System Administration"
 .SH NAME
 pacclean \- prune the pacman package cache
 .SH SYNOPSIS
@@ -19,6 +19,11 @@ invoked manually.
 .TP
 .BR \-\-cache\-dir " " \fIDIR\fR
 Cache directory to scan. Default: \fI/var/cache/pacman/pkg\fR.
+.TP
+.BR \-\-pacman\-db " " \fIDIR\fR
+Directory holding pacman's local database. Pruning is skipped while
+\fIDIR\fR/db.lck exists, so a live pacman transaction is never raced.
+Default: \fI/var/lib/pacman\fR.
 .TP
 .BR \-\-keep " " \fIN\fR
 Keep the \fIN\fR newest versions of every package. Default: 2.

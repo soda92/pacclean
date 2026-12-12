@@ -198,6 +198,27 @@ func TestBuildPlan(t *testing.T) {
 	}
 }
 
+func TestPacmanTransactionRunning(t *testing.T) {
+	dir := t.TempDir()
+	busy, err := pacmanTransactionRunning(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if busy {
+		t.Error("expected no transaction in an empty directory")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "db.lck"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	busy, err = pacmanTransactionRunning(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !busy {
+		t.Error("expected a transaction when db.lck exists")
+	}
+}
+
 func TestScanCacheOrphanSigs(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name string) {
