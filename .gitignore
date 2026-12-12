@@ -1,4 +1,5 @@
 /pacclean
+/pacclean-*/
 /build/
 /src/
 /pkg/
